@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import axios from 'axios'
 import { UserDataContext } from '../context/UserContext'
 import ConfirmRide from './ConfirmRide'
 import WaitingForDriver from './WaitingForDriver'
@@ -15,6 +16,14 @@ const UserHome = () => {
   const [isSearchingDriver, setIsSearchingDriver] = useState(false)
   const [selectedVehicle, setSelectedVehicle] = useState('')
   const [locationMessage, setLocationMessage] = useState('')
+  const [locationSuggestions, setLocationSuggestions] = useState([])
+  const [isLoadingSuggestions, setIsLoadingSuggestions] = useState(false)
+  const [suggestionError, setSuggestionError] = useState('')
+  const [fareEstimates, setFareEstimates] = useState(null)
+  const [isLoadingFares, setIsLoadingFares] = useState(false)
+  const [fareError, setFareError] = useState('')
+  const [isCreatingRide, setIsCreatingRide] = useState(false)
+  const [rideError, setRideError] = useState('')
   const {user} = useContext(UserDataContext)
 
   const normalizeLocation = (location) => location.trim().replace(/\s+/g, ' ').toLowerCase()
@@ -27,16 +36,21 @@ const UserHome = () => {
     if (nextPickup.trim() && nextDestination.trim() &&
       normalizeLocation(nextPickup) === normalizeLocation(nextDestination)) {
       setLocationMessage('Pickup and destination cannot be the same place.')
-      return
+      return false
     }
 
     setLocationMessage('')
+    setLocationSuggestions([])
+    setSuggestionError('')
+    setIsLoadingSuggestions(false)
 
     if (location === 'pickup') {
       setPickup(value)
     } else {
       setDestination(value)
     }
+
+    return true
   }
 
   useEffect(() => {
@@ -46,58 +60,135 @@ const UserHome = () => {
     return () => clearTimeout(timeout)
   }, [locationMessage])
 
-  const pickupLocations = [
-    {
-      name: 'Kempegowda International Airport',
-      address: 'KIAL Rd, Devanahalli, Bengaluru, Karnataka',
-      icon: '✈',
-    },
-    {
-      name: 'Phoenix Marketcity',
-      address: 'Whitefield Rd, Mahadevapura, Bengaluru, Karnataka',
-      icon: '●',
-    },
-    {
-      name: 'Salarpuria Aura Block B',
-      address: 'Block-B, Touch Stone, Chandana, Bengaluru, Karnataka',
-      icon: '●',
-    },
-    {
-      name: 'Sheraton Grand Bengaluru Whitefield',
-      address: 'Prestige Shantiniketan Road, Bengaluru, Karnataka',
-      icon: '▰',
-    },
-    {
-      name: 'KSR Bengaluru City Junction',
-      address: 'M.G. Railway Colony, Majestic, Bengaluru, Karnataka',
-      icon: '●',
-    },
-  ]
+  useEffect(() => {
+    const query = activeLocation === 'pickup' ? pickup : destination
+    const trimmedQuery = query.trim()
+
+    if (!isPickupExpanded || trimmedQuery.length < 3) return
+
+    const controller = new AbortController()
+    const timeout = setTimeout(async () => {
+      setIsLoadingSuggestions(true)
+      setSuggestionError('')
+
+      try {
+        const token = localStorage.getItem('token')
+        const response = await axios.get('http://localhost:3000/maps/get-suggestion', {
+          params: { input: trimmedQuery },
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: controller.signal,
+        })
+
+        setLocationSuggestions(Array.isArray(response.data) ? response.data : [])
+      } catch (error) {
+        if (controller.signal.aborted) return
+
+        setLocationSuggestions([])
+        setSuggestionError(error.response?.data?.message || 'Unable to load location suggestions.')
+      } finally {
+        if (!controller.signal.aborted) setIsLoadingSuggestions(false)
+      }
+    }, 300)
+
+    return () => {
+      clearTimeout(timeout)
+      controller.abort()
+    }
+  }, [activeLocation, destination, isPickupExpanded, pickup])
+
+  useEffect(() => {
+    if (!isVehicleExpanded || !pickup.trim() || !destination.trim()) return
+
+    const controller = new AbortController()
+
+    const fetchFares = async () => {
+      setIsLoadingFares(true)
+      setFareError('')
+      setFareEstimates(null)
+
+      try {
+        const token = localStorage.getItem('token')
+        const response = await axios.get('http://localhost:3000/rides/get-fare', {
+          params: { pickup, destination },
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: controller.signal,
+        })
+
+        setFareEstimates(response.data)
+      } catch (error) {
+        if (controller.signal.aborted) return
+
+        setFareError(error.response?.data?.message || 'Unable to calculate fares for this route.')
+      } finally {
+        if (!controller.signal.aborted) setIsLoadingFares(false)
+      }
+    }
+
+    fetchFares()
+    return () => controller.abort()
+  }, [destination, isVehicleExpanded, pickup])
 
   const vehicles = [
     {
       name: 'Car',
+      vehicleType: 'car',
       description: 'Affordable, comfortable rides',
       capacity: '4 seats',
       icon: '🚘',
-      price: '₹193.20',
     },
     {
       name: 'Bike',
+      vehicleType: 'motorcycle',
       description: 'A quick ride through the city',
       capacity: '1 seat',
       icon: '🏍️',
-      price: '₹65.00',
     },
     {
       name: 'Auto',
+      vehicleType: 'auto',
       description: 'Easy city travel',
       capacity: '3 seats',
       icon: '🛺',
-      price: '₹118.86',
     },
   ]
   const selectedVehicleDetails = vehicles.find((vehicle) => vehicle.name === selectedVehicle)
+  const selectedVehicleFare = selectedVehicleDetails
+    ? fareEstimates?.[selectedVehicleDetails.vehicleType]
+    : null
+  const confirmationVehicle = selectedVehicleDetails && selectedVehicleFare != null
+    ? {...selectedVehicleDetails, price: `₹${selectedVehicleFare}`}
+    : selectedVehicleDetails
+
+  const createRide = async (vehicleType) => {
+    const token = localStorage.getItem('token')
+
+    if (!token) {
+      setRideError('Please sign in again before requesting a ride.')
+      return
+    }
+
+    setIsCreatingRide(true)
+    setRideError('')
+
+    try {
+      await axios.post('http://localhost:3000/rides/create', {
+        pickup,
+        destination,
+        vehicleType,
+      }, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      })
+
+      setIsConfirmExpanded(false)
+      setIsSearchingDriver(true)
+    } catch (error) {
+      setRideError(error.response?.data?.message || 'Unable to create your ride. Please try again.')
+    } finally {
+      setIsCreatingRide(false)
+    }
+  }
 
   return (
     <main className="relative min-h-[100svh] overflow-hidden bg-[#e8ebe4] text-[#19323a]">
@@ -228,6 +319,7 @@ const UserHome = () => {
               onChange={(e) => updateLocation('pickup', e.target.value)}
               onFocus={() => {
                 setActiveLocation('pickup')
+                setLocationSuggestions([])
                 setIsPickupExpanded(true)
               }}
               placeholder="Add a pickup location"
@@ -255,6 +347,7 @@ const UserHome = () => {
               onChange={(e) => updateLocation('destination', e.target.value)}
               onFocus={() => {
                 setActiveLocation('destination')
+                setLocationSuggestions([])
                 setIsPickupExpanded(true)
               }}
               placeholder="Enter your destination"
@@ -273,25 +366,24 @@ const UserHome = () => {
           </label>
         </div>}
 
-        {isSearchingDriver && selectedVehicleDetails ? (
+        {isSearchingDriver && confirmationVehicle ? (
           <WaitingForDriver
             pickup={pickup}
             destination={destination}
-            vehicle={selectedVehicleDetails}
+            vehicle={confirmationVehicle}
             onCancel={() => {
               setIsSearchingDriver(false)
               setIsConfirmExpanded(true)
             }}
           />
-        ) : isConfirmExpanded && selectedVehicleDetails ? (
+        ) : isConfirmExpanded && confirmationVehicle ? (
           <ConfirmRide
             pickup={pickup}
             destination={destination}
-            vehicle={selectedVehicleDetails}
-            onConfirm={() => {
-              setIsConfirmExpanded(false)
-              setIsSearchingDriver(true)
-            }}
+            vehicle={confirmationVehicle}
+            isSubmitting={isCreatingRide}
+            error={rideError}
+            onConfirm={() => createRide(confirmationVehicle.vehicleType)}
           />
         ) : isVehicleExpanded && (
           <>
@@ -302,12 +394,19 @@ const UserHome = () => {
               </svg>
               <span className="min-w-0 truncate font-semibold text-[#19323a]">{destination}</span>
             </div>
+            {isLoadingFares && (
+              <p role="status" className="mb-2 text-xs text-[#697572]">Calculating fares for this route…</p>
+            )}
+            {fareError && (
+              <p role="alert" className="mb-2 text-xs text-[#a64131]">{fareError}</p>
+            )}
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain">
               {vehicles.map((vehicle) => (
                 <button
                   key={vehicle.name}
                   type="button"
                   onClick={() => setSelectedVehicle(vehicle.name)}
+                  disabled={isLoadingFares || !fareEstimates || Boolean(fareError)}
                   aria-pressed={selectedVehicle === vehicle.name}
                   className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d96950] ${
                     selectedVehicle === vehicle.name
@@ -322,6 +421,13 @@ const UserHome = () => {
                     <span className="block text-sm font-bold text-[#19323a]">{vehicle.name}</span>
                     <span className="mt-0.5 block truncate text-xs text-[#697572]">{vehicle.description}</span>
                     <span className="mt-1 block text-[11px] font-medium text-[#87918a]">{vehicle.capacity}</span>
+                    <span className="mt-1 block text-sm font-bold text-[#19323a]">
+                      {isLoadingFares
+                        ? 'Calculating…'
+                        : fareEstimates?.[vehicle.vehicleType] != null
+                        ? `₹${fareEstimates[vehicle.vehicleType]}`
+                        : 'Fare unavailable'}
+                    </span>
                   </span>
                   <span className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${
                     selectedVehicle === vehicle.name ? 'border-[#19323a] bg-[#19323a] text-white' : 'border-[#c9cec7]'
@@ -337,7 +443,7 @@ const UserHome = () => {
             </div>
             <button
               type="button"
-              disabled={!selectedVehicle}
+              disabled={!selectedVehicle || selectedVehicleFare == null || isLoadingFares || Boolean(fareError)}
               onClick={() => setIsConfirmExpanded(true)}
               className="mt-3 flex min-h-12 w-full shrink-0 items-center justify-center rounded-xl bg-[#19323a] px-4 text-sm font-bold text-white transition-colors hover:bg-[#294b53] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d96950] disabled:cursor-not-allowed disabled:bg-[#aab4ae]"
             >
@@ -349,37 +455,56 @@ const UserHome = () => {
         {!isVehicleExpanded && isPickupExpanded && (
           <div className="mt-4 min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-[#eeede7]">
             <p className="px-1 pb-2 pt-4 text-[10px] font-bold uppercase tracking-[0.16em] text-[#87918a]">
-              Suggested {activeLocation} locations
+              {isLoadingSuggestions ? 'Searching locations' : `Suggested ${activeLocation} locations`}
             </p>
-            {pickupLocations.map((location) => (
+            {locationSuggestions.map((suggestion) => (
               <button
-                key={location.name}
+                key={suggestion.place_id}
                 type="button"
                 onClick={() => {
-                  if (activeLocation === 'pickup') {
-                    updateLocation('pickup', location.name)
-                  } else {
-                    updateLocation('destination', location.name)
+                  if (updateLocation(activeLocation, suggestion.description)) {
+                    setIsPickupExpanded(false)
                   }
                 }}
                 className="flex w-full items-center gap-3 border-b border-[#f0efe9] px-1 py-3.5 text-left transition-colors hover:bg-[#f8f7f2] focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#d96950]"
               >
                 <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[#f0f1ec] text-sm text-[#536562]" aria-hidden="true">
-                  {location.icon}
+                  <svg viewBox="0 0 24 24" className="size-4" fill="none">
+                    <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" stroke="currentColor" strokeWidth="1.7" />
+                    <circle cx="12" cy="10" r="2.5" stroke="currentColor" strokeWidth="1.7" />
+                  </svg>
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-semibold text-[#19323a]">{location.name}</span>
-                  <span className="mt-0.5 block truncate text-xs text-[#707b75]">{location.address}</span>
+                  <span className="block truncate text-sm font-semibold text-[#19323a]">
+                    {suggestion.structured_formatting?.main_text || suggestion.description}
+                  </span>
+                  {suggestion.structured_formatting?.secondary_text && (
+                    <span className="mt-0.5 block truncate text-xs text-[#707b75]">
+                      {suggestion.structured_formatting.secondary_text}
+                    </span>
+                  )}
                 </span>
                 <svg aria-hidden="true" viewBox="0 0 20 20" className="size-4 shrink-0 text-[#9aa39c]" fill="none">
                   <path d="m7.5 4 6 6-6 6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
             ))}
+            {suggestionError && (
+              <p role="alert" className="px-1 py-3 text-sm text-[#a64131]">{suggestionError}</p>
+            )}
+            {!isLoadingSuggestions && !suggestionError && locationSuggestions.length === 0 && (
+              <p className="px-1 py-3 text-sm text-[#707b75]">
+                {(activeLocation === 'pickup' ? pickup : destination).trim().length < 3
+                  ? 'Enter at least 3 characters to see locations.'
+                  : 'No matching locations found.'}
+              </p>
+            )}
             <button
               type="button"
               onClick={() => {
-                updateLocation('pickup', 'Current location')
+                if (updateLocation(activeLocation, 'Current location')) {
+                  setIsPickupExpanded(false)
+                }
               }}
               className="flex w-full items-center gap-3 px-1 py-4 text-left transition-colors hover:bg-[#f8f7f2] focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#d96950]"
             >

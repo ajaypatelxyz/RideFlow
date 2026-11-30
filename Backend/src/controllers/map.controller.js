@@ -73,8 +73,8 @@ const getAutoCompleteSuggestion = async(req, res) => {
 
     }catch(error){
 
-        res.status(500).json({
-            message: "Internal server error"
+        res.status(502).json({
+            message: error.message || "Unable to fetch location suggestions"
         })
 
     }

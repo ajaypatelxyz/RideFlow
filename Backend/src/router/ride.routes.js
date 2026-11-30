@@ -1,5 +1,5 @@
 const express = require('express')
-const {body} = require('express-validator')
+const {body, query} = require('express-validator')
 const rideController = require('../controllers/ride.controller')
 const authMiddleware = require('../middleware/auth.middleware')
 
@@ -11,6 +11,13 @@ router.post('/create',
     body('destination').isString().isLength({min: 3}).withMessage('Invalid destination address'),
     body('vehicleType').isString().isIn(['auto', 'car', 'motorcycle']).withMessage('Invalid vehicle'),
     rideController.createRide
+)
+
+router.get('/get-fare',
+    authMiddleware.authUser,
+    query('pickup').isString().isLength({min: 3}).withMessage('Invalid pickup'),
+    query('destination').isString().isLength({min: 3}).withMessage('Invalid destination'),
+    rideController.getFare
 )
 
 module.exports = router

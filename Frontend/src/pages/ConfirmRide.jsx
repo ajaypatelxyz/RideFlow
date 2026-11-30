@@ -1,4 +1,4 @@
-const ConfirmRide = ({pickup, destination, vehicle, onConfirm}) => {
+const ConfirmRide = ({pickup, destination, vehicle, onConfirm, isSubmitting = false, error = ''}) => {
   return (
     <>
       <div className="flex shrink-0 justify-center">
@@ -48,12 +48,17 @@ const ConfirmRide = ({pickup, destination, vehicle, onConfirm}) => {
         </div>
       </div>
 
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-[#a64131]">{error}</p>
+      )}
+
       <button
         type="button"
         onClick={onConfirm}
-        className="mt-3 flex min-h-12 w-full shrink-0 items-center justify-center rounded-xl bg-[#315d43] px-4 text-sm font-bold text-white transition-colors hover:bg-[#274c36] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d96950]"
+        disabled={isSubmitting}
+        className="mt-3 flex min-h-12 w-full shrink-0 items-center justify-center rounded-xl bg-[#315d43] px-4 text-sm font-bold text-white transition-colors hover:bg-[#274c36] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d96950] disabled:cursor-wait disabled:opacity-70"
       >
-        Confirm ride
+        {isSubmitting ? 'Requesting ride…' : 'Confirm ride'}
       </button>
     </>
   )

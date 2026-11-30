@@ -70,22 +70,36 @@ const getAutoCompleteSuggestions = async (input) => {
 		throw new Error('GOOGLE_MAPS_API_KEY is not configured');
 	}
 
-	const { data } = await axios.get('https://maps.googleapis.com/maps/api/place/autocomplete/json', {
-		params: {
-			input: input.trim(),
-			key: apiKey,
-		},
-	});
+	try {
+		const { data } = await axios.post(
+			'https://places.googleapis.com/v1/places:autocomplete',
+			{ input: input.trim() },
+			{
+				headers: {
+					'Content-Type': 'application/json',
+					'X-Goog-Api-Key': apiKey,
+				},
+			},
+		);
 
-	if (data.status === 'ZERO_RESULTS') {
-		return [];
+		return (data.suggestions || []).flatMap(({ placePrediction }) => {
+			if (!placePrediction) return [];
+
+			const description = placePrediction.text?.text || '';
+			if (!placePrediction.placeId || !description) return [];
+
+			return [{
+				place_id: placePrediction.placeId,
+				description,
+				structured_formatting: {
+					main_text: placePrediction.structuredFormat?.mainText?.text || description,
+					secondary_text: placePrediction.structuredFormat?.secondaryText?.text || '',
+				},
+			}];
+		});
+	} catch (error) {
+		throw new Error(error.response?.data?.error?.message || error.message);
 	}
-
-	if (data.status !== 'OK' || !Array.isArray(data.predictions)) {
-		throw new Error(data.error_message || `Google Places API returned ${data.status}`);
-	}
-
-	return data.predictions;
 };
 
 module.exports = { getAddressCoordinate, getDistanceTime, getAutoCompleteSuggestions };
